@@ -5,7 +5,7 @@ import { groupSkills, LOCK_FILE, parseLock, readHashes, readSkills } from './loc
 import { chooseOpenPull, createPulls, isDeclined, listOpenPulls } from './pulls.js';
 import { branchName, formatBody, formatCommitMessage, formatTitle } from './text.js';
 import { findVersions } from './versions.js';
-import { collectChanges, findOwner, installVersions, readHead, withWorktree } from './workspace.js';
+import { collectChanges, installVersions, readHead, updateCopies, withWorktree } from './workspace.js';
 
 async function readLock(folder) {
     const text = await readFile(path.join(folder, LOCK_FILE), 'utf8').catch((error) => {
@@ -35,14 +35,8 @@ export async function prepareUpdate({ folder, temporaryFolder, cliPath, lock, ve
         if (installed.changedNames.length === 0) {
             return { ...installed, changes: [], tree: null };
         }
+        await updateCopies(worktree, installed.updatedNames);
         const { changes, tree } = await collectChanges(worktree, installed.names, installed.updatedNames);
-        const agentFiles = changes.filter((change) => !change.path.startsWith('.agents/'));
-        const agentSkills = agentFiles.map((change) => findOwner(change.path));
-        for (const name of installed.changedNames) {
-            if (lock.skills[name].installMode === 'copy' && !agentSkills.includes(name)) {
-                log.warning(`Skill "${name}" is installed as a copy, but no copy was updated. List your agents under "agents.default" in skills.config.yaml.`);
-            }
-        }
         return { ...installed, changes, tree };
     });
 }

@@ -126,7 +126,7 @@ Skills are instructions for an agent and can hold scripts. Review every pull req
 - `skills-lock.json` must be in the root of the repository and have version 2. Run `npx skills update --project --yes` to convert an older file.
 - The runner needs Linux or macOS with Node.js 22.20 or later.
 - When a source removes the locked commit from its branch, run `npx skills update` yourself once.
-- For skills installed as copies, list your agents under `agents.default` in `skills.config.yaml`. The CLI updates only `.agents/skills` otherwise.
+- Skills installed as copies are updated in the agent folders that have them, such as `.claude/skills`. Changes you made to a copy are overwritten.
 - After you rename a group or move a source to another group, close the open pull requests of the old group yourself.
 
 ## License

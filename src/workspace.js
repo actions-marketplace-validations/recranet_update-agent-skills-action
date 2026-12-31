@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { LOCK_FILE, mergeSkills, parseLock, pickVersions, serializeLock } from './lock.js';
@@ -126,6 +126,50 @@ export async function requireSafeLink(folder, file, target) {
     const [firstSegment] = relative.split(path.sep);
     if (isAbsolute || firstSegment === '..' || firstSegment === '.git') {
         throw new Error(`The symlink "${file}" points outside the repository.`);
+    }
+}
+
+export function findSkillFolders(files, name) {
+    const folders = new Set();
+    for (const file of files) {
+        const [agent, directory, owner, ...rest] = file.split('/');
+        if (agent.startsWith('.') && directory === 'skills' && owner === name && rest.length > 0) {
+            folders.add(`${agent}/skills/${name}`);
+        }
+    }
+    return Array.from(folders);
+}
+
+export async function updateCopies(folder, names) {
+    const listing = await git(folder, ['ls-files', '-z']);
+    const files = listing.split('\0');
+    for (const name of names) {
+        const installed = `.agents/skills/${name}`;
+        const folders = findSkillFolders(files, name);
+        const copies = folders.filter((skillFolder) => skillFolder !== installed);
+        if (copies.length === 0) {
+            continue;
+        }
+
+        const installedPath = path.join(folder, installed);
+        const installedLocation = await realpath(installedPath);
+        let isStored = folders.includes(installed);
+        for (const copy of copies) {
+            const copyPath = path.join(folder, copy);
+            const copyLocation = await realpath(copyPath);
+            if (copyLocation === installedLocation) {
+                isStored = true;
+                continue;
+            }
+            await rm(copyPath, { recursive: true });
+            await cp(installedPath, copyPath, { recursive: true, verbatimSymlinks: true });
+        }
+        if (!isStored) {
+            await rm(installedPath, { recursive: true });
+        }
+        if (files.includes(installed)) {
+            await git(folder, ['checkout', '--', installed]);
+        }
     }
 }
 
