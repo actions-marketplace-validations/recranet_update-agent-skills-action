@@ -1,0 +1,52 @@
+name: Update Agent Skills from skills-lock.json
+description: Opens pull requests that update the agent skills recorded in skills-lock.json
+author: Recranet
+
+branding:
+    icon: refresh-cw
+    color: blue
+
+inputs:
+    github-token:
+        description: Token that creates the branches, commits and pull requests
+        required: false
+        default: ${{ github.token }}
+    commit-message-prefix:
+        description: Text in front of every commit message and pull request title, at most 50 characters
+        required: false
+        default: ''
+    commit-message-include:
+        description: Set to "scope" to add "(skills)" after the prefix
+        required: false
+        default: ''
+    labels:
+        description: Comma-separated labels for the pull requests, empty for none
+        required: false
+        default: dependencies
+    groups:
+        description: YAML mapping of group names to "patterns" and "exclude-patterns", matched on owner/repo
+        required: false
+        default: ''
+    cooldown:
+        description: YAML mapping with "default-days", "include" and "exclude"
+        required: false
+        default: ''
+
+runs:
+    using: composite
+    steps:
+        - name: Install dependencies
+          shell: bash
+          working-directory: ${{ github.action_path }}
+          run: npm ci --ignore-scripts --no-audit --no-fund --engine-strict
+
+        - name: Update skills
+          shell: bash
+          env:
+              INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+              INPUT_COMMIT_MESSAGE_PREFIX: ${{ inputs.commit-message-prefix }}
+              INPUT_COMMIT_MESSAGE_INCLUDE: ${{ inputs.commit-message-include }}
+              INPUT_LABELS: ${{ inputs.labels }}
+              INPUT_GROUPS: ${{ inputs.groups }}
+              INPUT_COOLDOWN: ${{ inputs.cooldown }}
+          run: node "$GITHUB_ACTION_PATH/src/main.js"

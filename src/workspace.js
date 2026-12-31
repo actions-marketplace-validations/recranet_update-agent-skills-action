@@ -1,0 +1,161 @@
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { LOCK_FILE, mergeSkills, parseLock, pickVersions, serializeLock } from './lock.js';
+
+const execute = promisify(execFile);
+const LIMITS = { maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60 * 1000 };
+const SYMLINK = '120000';
+const DELETED = '000000';
+const FILE_MODES = ['100644', '100755', SYMLINK];
+
+function childEnvironment(home) {
+    return { PATH: process.env.PATH, HOME: home, CI: '1', DISABLE_TELEMETRY: '1' };
+}
+
+async function git(folder, args, encoding = 'utf8') {
+    const env = {
+        ...childEnvironment(process.env.HOME),
+        GIT_LFS_SKIP_SMUDGE: '1',
+        GIT_LITERAL_PATHSPECS: '1',
+    };
+    const fullArgs = ['-c', 'core.hooksPath=/dev/null', ...args];
+    const { stdout } = await execute('git', fullArgs, { ...LIMITS, cwd: folder, env, encoding });
+    return stdout;
+}
+
+export async function readHead(folder) {
+    const commit = await git(folder, ['rev-parse', '--verify', 'HEAD']);
+    const tree = await git(folder, ['rev-parse', '--verify', 'HEAD^{tree}']);
+    return { commit: commit.trim(), tree: tree.trim() };
+}
+
+export async function withWorktree(folder, temporaryFolder, callback) {
+    const created = await mkdtemp(path.join(temporaryFolder, 'update-agent-skills-'));
+    const parent = await realpath(created);
+    const worktree = path.join(parent, 'repository');
+    const home = path.join(parent, 'home');
+    try {
+        await mkdir(home);
+        await git(folder, ['worktree', 'add', '--detach', worktree, 'HEAD']);
+        return await callback(worktree, home);
+    } finally {
+        await rm(parent, { recursive: true, force: true });
+        await git(folder, ['worktree', 'prune']);
+    }
+}
+
+async function runCli(cliPath, folder, home) {
+    const args = [cliPath, 'install', '--no-frozen-lockfile'];
+    try {
+        const { stdout, stderr } = await execute(process.execPath, args, {
+            ...LIMITS,
+            cwd: folder,
+            env: childEnvironment(home),
+        });
+        return { succeeded: true, output: `${stdout}${stderr}` };
+    } catch (error) {
+        if (typeof error.code !== 'number') {
+            throw error;
+        }
+        return { succeeded: false, output: `${error.stdout}${error.stderr}` };
+    }
+}
+
+export async function installVersions({ folder, home, cliPath, lock, versions, log }) {
+    const lockPath = path.join(folder, LOCK_FILE);
+    const requested = pickVersions(lock, versions);
+    await writeFile(lockPath, serializeLock(requested));
+    const { succeeded, output } = await runCli(cliPath, folder, home);
+    log.output('skills install', output);
+
+    const installedText = await readFile(lockPath, 'utf8');
+    const installed = parseLock(installedText);
+    const names = Object.keys(requested.skills);
+    const failed = names.filter((name) => installed.skills[name].computedHash === '');
+    if (!succeeded && failed.length === 0) {
+        throw new Error('The skills CLI failed. Its output is in the log.');
+    }
+    for (const name of failed) {
+        log.warning(`Skill "${name}" could not be installed from ${lock.skills[name].source}, so it is not updated.`);
+    }
+
+    const isChanged = (name) => {
+        return !failed.includes(name) && installed.skills[name].computedHash !== lock.skills[name].computedHash;
+    };
+    const changedNames = names.filter(isChanged);
+    const changedSources = changedNames.map((name) => lock.skills[name].source);
+    const updatedVersions = versions.filter((version) => changedSources.includes(version.source));
+    const requestedNames = updatedVersions.flatMap((version) => version.names);
+    const updatedNames = requestedNames.filter((name) => !failed.includes(name));
+    const updatedLock = mergeSkills(lock, installed, updatedNames);
+    await writeFile(lockPath, serializeLock(updatedLock));
+    return { lock: updatedLock, versions: updatedVersions, names, failed, changedNames, updatedNames };
+}
+
+export function parseStatus(text) {
+    const records = text.split('\0').filter((record) => record !== '');
+    return records.map((record) => record.slice(3));
+}
+
+export function findOwner(file) {
+    const segments = file.split('/');
+    const index = segments.indexOf('skills');
+    return index === -1 || index === segments.length - 1 ? null : segments[index + 1];
+}
+
+export function selectFiles(files, names, updatedNames) {
+    return files.filter((file) => {
+        if (file === LOCK_FILE) {
+            return true;
+        }
+        const owner = findOwner(file);
+        if (!names.includes(owner)) {
+            throw new Error(`The skills CLI changed "${file}", which is not part of an updated skill.`);
+        }
+        return updatedNames.includes(owner);
+    });
+}
+
+export async function requireSafeLink(folder, file, target) {
+    const location = path.join(folder, file);
+    const isAbsolute = path.isAbsolute(target);
+    const destination = isAbsolute ? target : await realpath(location).catch(() => null);
+    const relative = destination === null ? '..' : path.relative(folder, destination);
+    const [firstSegment] = relative.split(path.sep);
+    if (isAbsolute || firstSegment === '..' || firstSegment === '.git') {
+        throw new Error(`The symlink "${file}" points outside the repository.`);
+    }
+}
+
+export async function collectChanges(folder, names, updatedNames) {
+    const status = await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames']);
+    const changedFiles = parseStatus(status);
+    const files = selectFiles(changedFiles, names, updatedNames);
+    if (!files.includes(LOCK_FILE)) {
+        throw new Error(`${LOCK_FILE} is not tracked by Git. Commit it first.`);
+    }
+    await git(folder, ['add', '--all', '--', ...files]);
+    const diff = await git(folder, ['diff', '--cached', '--raw', '-z', '--no-renames', '--no-abbrev', 'HEAD']);
+    const fields = diff.split('\0');
+    const changes = [];
+    for (let index = 0; index + 1 < fields.length; index += 2) {
+        const [, mode, , blob] = fields[index].split(' ');
+        const file = fields[index + 1];
+        if (mode === DELETED) {
+            changes.push({ path: file, mode: '100644', content: null });
+            continue;
+        }
+        if (!FILE_MODES.includes(mode)) {
+            throw new Error(`"${file}" is not a file or symlink.`);
+        }
+        const content = await git(folder, ['cat-file', 'blob', blob], 'buffer');
+        if (mode === SYMLINK) {
+            await requireSafeLink(folder, file, content.toString('utf8'));
+        }
+        changes.push({ path: file, mode, content });
+    }
+    const tree = await git(folder, ['write-tree']);
+    return { changes, tree: tree.trim() };
+}

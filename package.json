@@ -1,0 +1,17 @@
+{
+    "name": "update-agent-skills-action",
+    "description": "Opens pull requests that update the agent skills recorded in skills-lock.json",
+    "license": "MIT",
+    "private": true,
+    "type": "module",
+    "engines": {
+        "node": ">=22.20.0"
+    },
+    "scripts": {
+        "test": "node --test \"test/*.test.js\""
+    },
+    "dependencies": {
+        "skills": "1.13.1",
+        "yaml": "2.9.1"
+    }
+}
