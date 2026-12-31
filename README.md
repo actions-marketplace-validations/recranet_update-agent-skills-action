@@ -99,9 +99,9 @@ A skill that is gone from its source, or fails to install, keeps its current fil
 With the default token:
 
 - Turn on **Allow GitHub Actions to create and approve pull requests** in the Actions settings of the repository or organization.
-- The pull requests don't start other workflows, so your CI does not run on them.
+- Workflows that run on pull requests wait for approval. Someone with write access starts them with **Approve workflows to run** in the pull request.
 
-To run CI, pass the token of a GitHub App or bot account with write access to contents and pull requests:
+To start them without approval, pass the token of a GitHub App or bot account with write access to contents and pull requests:
 
 ```yaml
 - uses: recranet/update-agent-skills-action@v1
