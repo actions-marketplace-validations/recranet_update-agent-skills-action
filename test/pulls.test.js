@@ -7,7 +7,7 @@ import { createFakeGitHub } from './fake-github.js';
 
 const group = { id: 'acme/skills', name: null, skills: [{ name: 'one' }] };
 const base = 'main';
-const config = { prefix: '', labels: ['dependencies'] };
+const config = { prefix: '', labels: ['skills'] };
 const head = { commit: 'base-commit', tree: 'base-tree' };
 const log = { info() {}, warning() {} };
 const newBranch = 'agent-skills/main/acme/skills-bbbbbbb';

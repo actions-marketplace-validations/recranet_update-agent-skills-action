@@ -22,7 +22,7 @@ inputs:
     labels:
         description: Comma-separated labels for the pull requests, empty for none
         required: false
-        default: dependencies
+        default: skills
     groups:
         description: YAML mapping of group names to "patterns" and "exclude-patterns", matched on owner/repo
         required: false

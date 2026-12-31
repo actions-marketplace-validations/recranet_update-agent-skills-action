@@ -22,7 +22,7 @@ test('rejects invalid commit message options', () => {
 });
 
 test('reads labels', () => {
-    assert.deepEqual(readLabels('dependencies, skills ,'), ['dependencies', 'skills']);
+    assert.deepEqual(readLabels('skills, automation ,'), ['skills', 'automation']);
     assert.deepEqual(readLabels(''), []);
 });
 

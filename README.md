@@ -44,7 +44,7 @@ Then allow the workflow to open pull requests, see [Token](#token).
 | `github-token` | `${{ github.token }}` | Token that creates the branches, commits and pull requests. |
 | `commit-message-prefix` | empty | Text in front of commit messages and pull request titles, at most 50 characters. A colon follows when the prefix ends with a letter, number, `)` or `]`. End the prefix with a space to leave the colon out. |
 | `commit-message-include` | empty | `scope` adds `(skills)` after the prefix: `chore(skills): bump ...`. |
-| `labels` | `dependencies` | Comma-separated labels. Use an empty value for no labels. |
+| `labels` | `skills` | Comma-separated labels. Use an empty value for no labels. |
 | `groups` | empty | YAML with groups of sources that share a pull request. |
 | `cooldown` | 3 days for all sources | YAML with the number of days a version must be public before it is offered. |
 
