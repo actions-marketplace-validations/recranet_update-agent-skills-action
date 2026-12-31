@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { serializeLock } from '../src/lock.js';
-import { prepareUpdate } from '../src/run.js';
+import { prepareUpdate, requireUnedited } from '../src/run.js';
+import { findEditedSkills } from '../src/workspace.js';
 
 const cliPath = fileURLToPath(new URL('../node_modules/skills/bin/cli.mjs', import.meta.url));
 const skip = existsSync(cliPath) ? false : 'node_modules is missing, run npm install first';
@@ -58,4 +60,58 @@ test('updates a skill with the real CLI and keeps a skill that is gone', { skip 
     assert.ok(files.includes('.agents/skills/angular-developer/SKILL.md'));
     assert.deepEqual(await readdir(temporaryFolder), []);
     assert.equal(git('status', '--porcelain').toString(), '');
+});
+
+function hashSkill(content) {
+    return createHash('sha256').update(`SKILL.md\0${content.length}\0${content}`).digest('hex');
+}
+
+test('finds skills that were edited by hand', { skip }, async (context) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'skills-test-'));
+    context.after(() => rm(root, { recursive: true }));
+    const folder = path.join(root, 'repository');
+    const home = path.join(root, 'home');
+    await mkdir(home);
+    const describe = (name) => `---\nname: ${name}\ndescription: Test\n---\n`;
+    const write = async (agent, name, content) => {
+        const skillFolder = path.join(folder, agent, 'skills', name);
+        await mkdir(skillFolder, { recursive: true });
+        await writeFile(path.join(skillFolder, 'SKILL.md'), content);
+    };
+    const skills = {};
+    const names = ['linked', 'copied', 'edited-link', 'edited-copy', 'edited-second-copy', 'unknown'];
+    for (const name of names) {
+        const computedHash = name === 'unknown' ? '' : hashSkill(describe(name));
+        skills[name] = { source: 'owner/repo', sourceType: 'github', skillPath: `${name}/SKILL.md`, commit: from, computedHash };
+    }
+    await write('.agents', 'linked', describe('linked'));
+    await write('.agents', 'edited-link', `${describe('edited-link')}edited`);
+    await write('.agents', 'edited-second-copy', describe('edited-second-copy'));
+    await write('.claude', 'edited-second-copy', `${describe('edited-second-copy')}edited`);
+    await write('.claude', 'copied', describe('copied'));
+    await write('.claude', 'edited-copy', `${describe('edited-copy')}edited`);
+    await write('.claude', 'unknown', describe('unknown'));
+    await write('.claude', 'own', describe('own'));
+    await symlink('../../.agents/skills/linked', path.join(folder, '.claude/skills/linked'));
+    await symlink('../../.agents/skills/edited-link', path.join(folder, '.claude/skills/edited-link'));
+    const lock = { version: 2, skills };
+    await writeFile(path.join(folder, 'skills-lock.json'), serializeLock(lock));
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: folder });
+    git('init', '--quiet');
+    git('add', '--all');
+    git('commit', '--quiet', '--message', 'Add skills');
+
+    const warnings = [];
+    const log = { output() {}, warning: (text) => warnings.push(text) };
+    const editedNames = await findEditedSkills({ folder, home, cliPath, lock, names, log });
+    assert.deepEqual(editedNames, ['edited-link', 'edited-copy', 'edited-second-copy']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /"unknown" has no hash/);
+    assert.equal(git('status', '--porcelain').toString(), '');
+});
+
+test('stops a group with an edited skill', () => {
+    const group = { skills: [{ name: 'one' }, { name: 'two' }] };
+    requireUnedited(group, ['other']);
+    assert.throws(() => requireUnedited(group, ['other', 'two']), /edited by hand: two\. Undo the edits/);
 });

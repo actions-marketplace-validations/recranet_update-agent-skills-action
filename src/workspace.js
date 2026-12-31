@@ -46,20 +46,19 @@ export async function withWorktree(folder, temporaryFolder, callback) {
     }
 }
 
-async function runCli(cliPath, folder, home) {
-    const args = [cliPath, 'install', '--no-frozen-lockfile'];
+async function runCli(cliPath, args, folder, home) {
     try {
-        const { stdout, stderr } = await execute(process.execPath, args, {
+        const { stdout, stderr } = await execute(process.execPath, [cliPath].concat(args), {
             ...LIMITS,
             cwd: folder,
             env: childEnvironment(home),
         });
-        return { succeeded: true, output: `${stdout}${stderr}` };
+        return { succeeded: true, stdout, output: `${stdout}${stderr}` };
     } catch (error) {
         if (typeof error.code !== 'number') {
             throw error;
         }
-        return { succeeded: false, output: `${error.stdout}${error.stderr}` };
+        return { succeeded: false, stdout: error.stdout, output: `${error.stdout}${error.stderr}` };
     }
 }
 
@@ -67,7 +66,7 @@ export async function installVersions({ folder, home, cliPath, lock, versions, l
     const lockPath = path.join(folder, LOCK_FILE);
     const requested = pickVersions(lock, versions);
     await writeFile(lockPath, serializeLock(requested));
-    const { succeeded, output } = await runCli(cliPath, folder, home);
+    const { succeeded, output } = await runCli(cliPath, ['install', '--no-frozen-lockfile'], folder, home);
     log.output('skills install', output);
 
     const installedText = await readFile(lockPath, 'utf8');
@@ -129,6 +128,11 @@ export async function requireSafeLink(folder, file, target) {
     }
 }
 
+async function listFiles(folder) {
+    const listing = await git(folder, ['ls-files', '-z']);
+    return listing.split('\0');
+}
+
 export function findSkillFolders(files, name) {
     const folders = new Set();
     for (const file of files) {
@@ -140,9 +144,40 @@ export function findSkillFolders(files, name) {
     return Array.from(folders);
 }
 
+async function hasDifferentCopies(folder, files, name) {
+    const trees = new Set();
+    for (const skillFolder of findSkillFolders(files, name)) {
+        const tree = await git(folder, ['rev-parse', '--verify', `HEAD:${skillFolder}`]);
+        trees.add(tree.trim());
+    }
+    return trees.size > 1;
+}
+
+export async function findEditedSkills({ folder, home, cliPath, lock, names, log }) {
+    const { succeeded, stdout, output } = await runCli(cliPath, ['list', '--json'], folder, home);
+    if (!succeeded) {
+        log.output('skills list', output);
+        throw new Error('The skills CLI could not list the installed skills. Its output is in the log.');
+    }
+    const modifiedSkills = JSON.parse(stdout).filter((skill) => skill.status === 'modified');
+    const modifiedNames = modifiedSkills.map((skill) => skill.name);
+    const files = await listFiles(folder);
+    const editedNames = [];
+    for (const name of names) {
+        const hasHash = lock.skills[name].computedHash !== '';
+        if (!hasHash) {
+            log.warning(`Skill "${name}" has no hash in ${LOCK_FILE}, so it is not checked for manual edits.`);
+        }
+        const isModified = hasHash && modifiedNames.includes(name);
+        if (isModified || (await hasDifferentCopies(folder, files, name))) {
+            editedNames.push(name);
+        }
+    }
+    return editedNames;
+}
+
 export async function updateCopies(folder, names) {
-    const listing = await git(folder, ['ls-files', '-z']);
-    const files = listing.split('\0');
+    const files = await listFiles(folder);
     for (const name of names) {
         const installed = `.agents/skills/${name}`;
         const folders = findSkillFolders(files, name);

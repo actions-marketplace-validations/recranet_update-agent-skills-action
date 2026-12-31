@@ -5,7 +5,14 @@ import { groupSkills, LOCK_FILE, parseLock, readHashes, readSkills } from './loc
 import { chooseOpenPull, createPulls, isDeclined, listOpenPulls } from './pulls.js';
 import { branchName, formatBody, formatCommitMessage, formatTitle } from './text.js';
 import { findVersions } from './versions.js';
-import { collectChanges, installVersions, readHead, updateCopies, withWorktree } from './workspace.js';
+import {
+    collectChanges,
+    findEditedSkills,
+    installVersions,
+    readHead,
+    updateCopies,
+    withWorktree,
+} from './workspace.js';
 
 async function readLock(folder) {
     const text = await readFile(path.join(folder, LOCK_FILE), 'utf8').catch((error) => {
@@ -86,6 +93,17 @@ export async function publishUpdate({ pulls, openPulls, group, base, update, hea
     }
 }
 
+export function requireUnedited(group, editedNames) {
+    const names = group.skills.map((skill) => skill.name);
+    const edited = names.filter((name) => editedNames.includes(name));
+    if (edited.length > 0) {
+        throw new Error(
+            `These skills were edited by hand: ${edited.join(', ')}. ` +
+                `Undo the edits, or remove the skills from ${LOCK_FILE}.`,
+        );
+    }
+}
+
 async function updateGroup({ context, group, lock, head, allOpenPulls }) {
     const { github, repository, base, config, folder, temporaryFolder, cliPath, now, log } = context;
     const pulls = createPulls({ github, repository, base, group, log });
@@ -114,18 +132,23 @@ async function updateGroup({ context, group, lock, head, allOpenPulls }) {
 }
 
 export async function run(context) {
-    const { github, repository, base, config, folder, log } = context;
+    const { github, repository, base, config, folder, temporaryFolder, cliPath, log } = context;
     const lock = await readLock(folder);
     const { skills, skipped } = readSkills(lock);
     for (const { name, reason } of skipped) {
         log.info(`Skipped skill ${JSON.stringify(name)}: ${reason}.`);
     }
 
+    const names = skills.map((skill) => skill.name);
+    const editedNames = await withWorktree(folder, temporaryFolder, (worktree, home) => {
+        return findEditedSkills({ folder: worktree, home, cliPath, lock, names, log });
+    });
     const head = await readHead(folder);
     const allOpenPulls = await listOpenPulls(github, repository, base);
     let succeeded = true;
     for (const group of groupSkills(skills, config.groups)) {
         try {
+            requireUnedited(group, editedNames);
             await updateGroup({ context, group, lock, head, allOpenPulls });
         } catch (error) {
             log.error(`${group.id}: ${error.message}`);
